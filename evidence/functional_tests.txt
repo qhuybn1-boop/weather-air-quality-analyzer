@@ -1,0 +1,48 @@
+FUNCTIONAL VERIFICATION — 2026-10-23
+Source files: backend.py and frontend.html
+Command: .venv\Scripts\python.exe backend.py --self-test
+Exit code: 0
+
+test_aq_pagination_and_repeat_guard (__main__.self_test.<locals>.Tests) ... ok
+test_dst (__main__.self_test.<locals>.Tests) ... ok
+test_empty_source_vs_not_loaded (__main__.self_test.<locals>.Tests) ... ok
+test_failed_page_not_committed_as_complete (__main__.self_test.<locals>.Tests) ... ok
+test_health_and_page (__main__.self_test.<locals>.Tests) ... ok
+test_missing_states_and_aggregation (__main__.self_test.<locals>.Tests) ... ok
+test_month_uses_hourly_weights (__main__.self_test.<locals>.Tests) ... ok
+test_null_stats (__main__.self_test.<locals>.Tests) ... ok
+test_page_search_and_filter (__main__.self_test.<locals>.Tests) ... ok
+test_parse_period (__main__.self_test.<locals>.Tests) ... ok
+test_partial_source_and_busy_lock (__main__.self_test.<locals>.Tests) ... ok
+test_refresh_idempotent_persistent (__main__.self_test.<locals>.Tests) ... ok
+test_source_error_keeps_old (__main__.self_test.<locals>.Tests) ... ok
+test_upsert_updates_and_null (__main__.self_test.<locals>.Tests) ... ok
+test_validation_and_origin (__main__.self_test.<locals>.Tests) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.897s
+
+OK
+
+Environment: pip check => No broken requirements found. py_compile backend.py => exit 0.
+
+Live checks (credentials never included):
+- POST /api/catalog VN page 1: HTTP 200, imported 62, skipped 0.
+- Source sensor 4681 UTC 2016-10-01..03: 48 valid PM2.5 hours; weather 96 metric values, 48 matched UTC hours.
+- Full REST /refresh station_id=2 local 2016-10-01..02: HTTP 200, both sources success.
+- GET /series: 48 points; complete; all three metrics 48/48 (100%).
+- PM2.5 min=11, avg=29.083333333333332, max=72.
+- Recent weather path: 48 valid metric values, forecast-history dataset.
+- A different VN station had zero historic PM2.5 records for Jan 2025: empty result, not fabricated.
+
+Browser checks performed:
+- Demo catalogue, select Hanoi, refresh: success, 167/167 complete hours at time of test.
+- Day selector updated chart; live catalogue search US Diplomatic found 3 stations.
+- Live stored-history UI displayed 48/48 for each metric with matching statistics.
+- Month selector changed chart. Dates explicitly shown as historical; latest labeled stored.
+- Narrow desktop preview inspected; fixed grid min-width overflow.
+
+Limitations: not every external station/range tested; phone-device QA, exhaustive browser tests and load tests pending.
+Chart uses inline SVG instead of Chart.js to keep two source files and no CDN requirement.
+Sensor chosen once by smallest PM2.5 ID; no sensor switching UI. Latest = valid stored hour.
+Demo and live databases separate; no automatic deletion of user data.
