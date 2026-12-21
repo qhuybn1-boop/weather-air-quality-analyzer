@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from datetime import date
@@ -15,6 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from .services import weather
+from .services.correlation import analyze as analyze_correlation
+from .featured_catalog import rebuild_featured_catalog
 
 SOURCE_DIR = Path(__file__).resolve().parent
 
@@ -134,13 +137,22 @@ def catalog(body: CatalogRequest):
 
 
 @app.get("/api/stations")
-def stations(q: str = "", timezone_name: str = "", page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+def stations(q: str = "", timezone_name: str = "", featured_only: bool = True,
+             page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
              start_date: date | None = None, end_date: date | None = None):
     with weather.connect() as db:
-        rows = [dict(r) for r in db.execute("SELECT * FROM station ORDER BY name")]
-    zones = sorted(set(r["timezone"] for r in rows))
+        all_rows = [dict(r) for r in db.execute("SELECT * FROM station ORDER BY name")]
+    if featured_only:
+        rows = [r for r in all_rows if r.get("is_representative") == 1 and r.get("is_active") == 1]
+    else:
+        rows = all_rows
+    zones = sorted(set(r["timezone"] for r in rows if r.get("timezone")))
     rows = [r for r in rows if (not timezone_name or r["timezone"] == timezone_name) and
-            q.casefold() in " ".join(str(r.get(k) or "") for k in ("name", "locality", "country")).casefold()]
+            q.casefold() in " ".join(str(r.get(k) or "") for k in
+            ("name", "locality", "country", "city_name")).casefold()]
+    if featured_only:
+        rows.sort(key=lambda r: (r.get("utc_bucket") or "", r.get("representative_rank") or 999,
+                                 r.get("city_name") or r["name"] or ""))
     items = rows[(page-1)*page_size:page*page_size]
     if (start_date is None) != (end_date is None):
         raise HTTPException(422, "Cần cả ngày đầu và ngày cuối.")
@@ -162,7 +174,9 @@ def stations(q: str = "", timezone_name: str = "", page: int = Query(1, ge=1), p
             except HTTPException:
                 # Local today can differ by timezone; leave that station unclassified.
                 pass
-    return {"items": items, "total": len(rows), "page": page, "timezones": zones, "demo": weather.DEMO}
+    return {"items": items, "total": len(rows), "page": page, "timezones": zones,
+            "utc_buckets": sorted(set(r.get("utc_bucket") for r in rows if r.get("utc_bucket"))),
+            "featured_only": featured_only, "demo": weather.DEMO}
 
 
 @app.get("/api/locations/{location_id}")
@@ -245,3 +259,33 @@ def runs(station_id: int):
             ORDER BY CASE WHEN status='error' THEN 0 ELSE 1 END, fetched_at DESC
             LIMIT 50
         """, (station_id,))]}
+
+
+@app.post("/api/catalog/rebuild-featured")
+def rebuild_featured():
+    if not weather.WRITE_LOCK.acquire(False):
+        raise HTTPException(409, "Đang cập nhật danh mục; chờ tác vụ hiện tại kết thúc.")
+    try:
+        if weather.DEMO:
+            return rebuild_featured_catalog()
+        try:
+            return rebuild_featured_catalog()
+        except (weather.SourceError, RuntimeError, sqlite3.Error) as exc:
+            raise HTTPException(502, str(exc))
+    finally:
+        weather.WRITE_LOCK.release()
+
+
+@app.get("/api/correlation/{station_id}")
+def correlation(station_id: int, start_date: date | None = None, end_date: date | None = None):
+    station = weather.get_station(station_id)
+    a, b, tz = weather.bounds(station, start_date, end_date)
+    return analyze_correlation(station, a, b, tz)
+
+
+@app.get("/api/correlation")
+def correlation(station_id: int, start_date: date, end_date: date):
+    station = weather.get_station(station_id)
+    a, b, _ = weather.bounds(station, start_date, end_date)
+    with weather.connect() as db:
+        return analyze_correlation(db, station_id, station["name"], a, b)

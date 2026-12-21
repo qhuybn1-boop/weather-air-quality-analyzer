@@ -84,6 +84,33 @@ def connect():
         conn.close()
 
 
+def migrate_featured_catalog(db):
+    existing = {row[1] for row in db.execute("PRAGMA table_info(station)")}
+    columns = {
+        "city_name": "TEXT",
+        "utc_bucket": "TEXT",
+        "region": "TEXT",
+        "catalog_source": "TEXT NOT NULL DEFAULT 'openaq'",
+        "is_representative": "INTEGER NOT NULL DEFAULT 0",
+        "representative_rank": "INTEGER",
+        "ranking_score": "REAL",
+        "is_active": "INTEGER NOT NULL DEFAULT 1",
+        "dedupe_key": "TEXT",
+        "catalog_snapshot_id": "TEXT",
+        "selected_at": "TEXT",
+        "deactivated_at": "TEXT",
+    }
+    for name, definition in columns.items():
+        if name not in existing:
+            db.execute(f"ALTER TABLE station ADD COLUMN {name} {definition}")
+    db.execute("CREATE INDEX IF NOT EXISTS station_featured ON station(is_representative,is_active,region,representative_rank)")
+    db.execute("CREATE INDEX IF NOT EXISTS station_city ON station(is_active,city_name,country)")
+    db.execute("""CREATE TABLE IF NOT EXISTS catalog_snapshot (
+        id TEXT PRIMARY KEY, target_count INTEGER NOT NULL, selected_count INTEGER NOT NULL,
+        status TEXT NOT NULL, backup_path TEXT, created_at TEXT NOT NULL, completed_at TEXT,
+        result_json TEXT, error_message TEXT)""")
+
+
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connect() as db:
@@ -111,6 +138,9 @@ def init_db():
         for code, (mid, name, unit) in METRICS.items():
             db.execute("INSERT OR IGNORE INTO metric VALUES(?,?,?,?)", (mid, code, name, unit))
         db.execute("UPDATE fetch_run SET status='error',error_message='Tác vụ bị ngắt khi khởi động lại.' WHERE status='running'")
+        migrate_featured_catalog(db)
+        normalize_existing_station_names(db)
+        db.execute("UPDATE fetch_run SET status='error',error_message='Tác vụ bị ngắt khi khởi động lại.' WHERE status='running'")
 
 
 def get_station(sid):
@@ -121,18 +151,40 @@ def get_station(sid):
     return dict(row)
 
 
-def save_station(location_id, name, locality, country, lat, lon, tz, sensor, provider="", license_text=""):
+def normalize_station_name(name, locality=None, city_name=None):
+    if city_name:
+        return str(city_name).strip()
+    if locality:
+        locality = str(locality).strip()
+        if locality.casefold() not in {"city", "n/a", "unknown", "locality", ""}:
+            return locality
+    cleaned = str(name or "").strip()
+    for separator in (" · ", " - Open-Meteo", " · Open-Meteo", " | "):
+        cleaned = cleaned.split(separator, 1)[0].strip()
+    return cleaned or "Địa điểm"
+
+
+def normalize_existing_station_names(db):
+    for row in db.execute("SELECT id,name,locality,city_name FROM station"):
+        cleaned = normalize_station_name(row["name"], row["locality"], row["city_name"])
+        if cleaned != row["name"]:
+            db.execute("UPDATE station SET name=? WHERE id=?", (cleaned, row["id"]))
+
+
+def save_station(location_id, name, locality, country, lat, lon, tz, sensor, provider="", license_text="", db=None):
     ZoneInfo(tz)
-    if not -90 <= lat <= 90 or not -180 <= lon <= 180:
-        raise ValueError("Invalid coordinates")
-    with connect() as db:
-        db.execute("""INSERT INTO station(openaq_location_id,name,locality,country,latitude,longitude,timezone,sensor_id,provider,license)
+    name = normalize_station_name(name, locality)
+    sql = """INSERT INTO station(openaq_location_id,name,locality,country,latitude,longitude,timezone,sensor_id,provider,license)
             VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(openaq_location_id) DO UPDATE SET
             name=excluded.name,locality=excluded.locality,country=excluded.country,
             latitude=excluded.latitude,longitude=excluded.longitude,timezone=excluded.timezone,
-            provider=excluded.provider,license=excluded.license,
-            sensor_id=COALESCE(station.sensor_id,excluded.sensor_id)""",
-            (location_id, name, locality, country, lat, lon, tz, sensor, provider, license_text))
+            provider=excluded.provider,license=excluded.license,sensor_id=excluded.sensor_id"""
+    params = (location_id, name, locality, country, lat, lon, tz, sensor, provider, license_text)
+    if db is not None:
+        db.execute(sql, params)
+        return
+    with connect() as db:
+        db.execute(sql, params)
 
 
 def record_run(station, source, a, b, rows, status, message=None, dataset=None):
@@ -265,6 +317,60 @@ def weather_hours(station, a, b):
     return all_rows, "+".join(all_datasets)
 
 
+def openmeteo_pm25_hours(station, a, b):
+    """Fetch gridded PM2.5 for missing OpenAQ hours."""
+    all_rows = []
+    cut = datetime.combine(now().date() - timedelta(days=5), datetime.min.time(), UTC)
+    for left, right in ((a, min(b, cut)), (max(a, cut), b)):
+        if right <= left:
+            continue
+        host = "air-quality-api.open-meteo.com/v1/air-quality"
+        body = request_json("https://" + host, {
+            "latitude": station["latitude"],
+            "longitude": station["longitude"],
+            "hourly": "pm2_5",
+            "start_date": left.date().isoformat(),
+            "end_date": (right - timedelta(seconds=1)).date().isoformat(),
+            "timezone": "UTC",
+        })
+        try:
+            hourly = body["hourly"]
+            units = body["hourly_units"]
+            if units.get("pm2_5") not in ("μg/m³", "µg/m³", "ug/m3"):
+                raise ValueError()
+            times = hourly["time"]
+            values = hourly["pm2_5"]
+            if not len(times) == len(values):
+                raise ValueError()
+            for time_text, value in zip(times, values):
+                dt = datetime.fromisoformat(time_text).replace(tzinfo=UTC)
+                if left <= dt < right:
+                    all_rows.append((dt, "pm25", valid_value("pm25", value)))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise SourceError("Open-Meteo không trả PM2.5 hợp lệ cho khoảng dữ liệu.")
+    if not all_rows:
+        raise SourceError("Open-Meteo không có giờ PM2.5 trong khoảng yêu cầu.")
+    return all_rows
+
+
+def merge_pm25_fallback(station, a, b, openaq_rows):
+    """Keep valid OpenAQ values and fill only missing hours from Open-Meteo."""
+    openaq_by_time = {stamp(dt): value for dt, code, value in openaq_rows if code == "pm25"}
+    fallback_rows = openmeteo_pm25_hours(station, a, b)
+    merged = []
+    fallback_count = 0
+    for dt, code, fallback_value in fallback_rows:
+        key = stamp(dt)
+        observed = openaq_by_time.get(key)
+        if observed is None:
+            merged.append((dt, "pm25", fallback_value))
+            if fallback_value is not None:
+                fallback_count += 1
+        else:
+            merged.append((dt, "pm25", observed))
+    return merged, fallback_count
+
+
 # 4. SERVICES: samples are isolated; refresh and reads work against the same model.
 def seed_demo():
     for lid, name, country, lat, lon, tz in [
@@ -300,7 +406,30 @@ def refresh_service(station, a, b):
                 if DEMO:
                     rows, dataset = sample_rows(station, left, right, source), "synthetic"
                 elif source == "openaq":
-                    rows, dataset = aq_hours(station, left, right), "hours"
+                    try:
+                        openaq_rows = aq_hours(station, left, right)
+                        aq_error = None
+                    except SourceError as exc:
+                        openaq_rows = []
+                        aq_error = str(exc)
+                    try:
+                        rows, fallback_count = merge_pm25_fallback(station, left, right, openaq_rows)
+                        if aq_error:
+                            dataset = "open-meteo-fallback-after-openaq-error"
+                            fallback_message = f"OpenAQ: {aq_error}; Open-Meteo fallback đã bổ sung {fallback_count} giờ."
+                        elif fallback_count:
+                            dataset = "mixed-openaq-open-meteo-fallback"
+                            fallback_message = f"OpenAQ thiếu dữ liệu; Open-Meteo fallback đã bổ sung {fallback_count} giờ."
+                        else:
+                            dataset = "hours"
+                            fallback_message = None
+                        record_run(station, source, left, right, rows, "success",
+                                   fallback_message, dataset=dataset)
+                        successes += 1
+                        left = right
+                        continue
+                    except SourceError as exc:
+                        raise SourceError(f"OpenAQ/PM2.5 fallback: {aq_error or 'thiếu dữ liệu OpenAQ'}; {exc}")
                 else:
                     rows, dataset = weather_hours(station, left, right)
                 record_run(station, source, left, right, rows, "success", dataset=dataset)

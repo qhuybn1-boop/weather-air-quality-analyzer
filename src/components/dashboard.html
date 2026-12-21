@@ -38,6 +38,7 @@
       <form id="station-filters" class="panel filters">
         <label for="search">Tìm kiếm<input id="search" type="search" placeholder="Tên trạm, địa phương hoặc mã quốc gia" maxlength="100"></label>
         <label for="zone">Múi giờ<select id="zone"><option value="">Tất cả múi giờ</option></select></label>
+        <label for="featured-only"><input id="featured-only" type="checkbox" checked> Chỉ trạm nổi bật</label>
         <label for="filter-start">Từ ngày<input id="filter-start" type="date" required></label>
         <label for="filter-end">Đến ngày<input id="filter-end" type="date" required></label>
         <button id="filter" class="primary">Áp dụng</button>
@@ -68,6 +69,12 @@
           <button id="catalog" type="submit">Tải trang danh mục</button>
         </form>
         <p id="catalog-status" role="status" hidden></p>
+      </details>
+      <details class="panel catalog-import">
+        <summary>Tối ưu danh mục còn tối đa 50 trạm</summary>
+        <p>Lệnh này sẽ tạo backup SQLite, rebuild danh mục nổi bật và xóa trạm/dữ liệu không thuộc 50 trạm đã chọn.</p>
+        <button id="rebuild-featured" type="button">Tạo backup và thu gọn còn 50 trạm</button>
+        <p id="featured-status" role="status" hidden></p>
       </details>
     </section>
 
@@ -121,6 +128,17 @@
             <button type="button" data-days="30">30 ngày</button>
           </div>
         </details>
+      </section>
+
+      <section class="panel chart-panel" aria-labelledby="correlation-title">
+        <div class="chart-heading"><h2 id="correlation-title">Đánh giá tương quan</h2><p id="correlation-range"></p></div>
+        <div id="correlation-cards" class="correlation-cards" aria-label="Hệ số tương quan Pearson"></div>
+        <div id="correlation-warning" class="notice" hidden></div>
+        <div class="correlation-layout">
+          <div><h2>Nhiệt độ – PM2.5</h2><div id="corr-temp-pm25" class="chart-wrap correlation-chart"></div></div>
+          <div><h2>Độ ẩm – PM2.5</h2><div id="corr-rh-pm25" class="chart-wrap correlation-chart"></div></div>
+        </div>
+        <p id="correlation-note" class="chart-tip"></p>
       </section>
 
       <div class="detail-summary">

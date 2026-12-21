@@ -235,3 +235,15 @@ html[data-theme=dark] :is(button.primary, .current-page, .pills button[aria-pres
   .compact-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .compact-form button { width: fit-content; }
 }
+.correlation-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.correlation-card { border: 1px solid var(--border); border-radius: 9px; padding: 11px 12px; background: var(--surface); }
+.correlation-card h3 { margin: 0 0 6px; font-size: .82rem; color: var(--muted); }
+.correlation-card strong { font-size: 1.25rem; }
+.correlation-card p { margin-top: 5px; font-size: .78rem; }
+.correlation-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.correlation-layout h2 { margin: 0 0 8px; }
+.correlation-chart { min-height: 220px; }
+.correlation-chart svg { width: 100%; min-width: 0; }
+@media (max-width: 650px) {
+  .correlation-cards, .correlation-layout { grid-template-columns: 1fr; }
+}

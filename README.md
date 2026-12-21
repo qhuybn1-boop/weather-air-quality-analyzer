@@ -15,8 +15,7 @@ src/
 └── services/
     └── weather.py           # Nguồn dữ liệu, SQLite và thống kê
 tests/                       # Kiểm thử xử lý dữ liệu và tích hợp API
-docs/                        # Đề cương, thiết kế và tài liệu
-evidence/                    # Kết quả kiểm thử trước đây
+DE_CUONG_DO_AN.md           # Đề cương đồ án được tổng hợp từ chương trình
 .env.example
 .gitignore
 requirements.txt
@@ -62,6 +61,4 @@ Có thể chạy cùng bộ kiểm thử bằng `.\.venv\Scripts\python.exe -m s
 
 - `tests/unit/` kiểm tra chuẩn hóa, thống kê và phân loại độ đầy đủ.
 - `tests/integration/` dùng FastAPI TestClient, SQLite trong bộ nhớ và phản hồi API giả lập từ `tests/fixtures/`.
-- [Bộ ca kiểm thử thủ công](docs/kiem_thu_thu_cong.md) dùng để kiểm tra trực tiếp trên trình duyệt.
-
-Xem [đề cương](docs/de_cuong_do_an.md) và [thiết kế hệ thống](docs/thiet_ke_he_thong.md).
+- [Đề cương đồ án](DE_CUONG_DO_AN.md) mô tả mục tiêu, phạm vi, kiến trúc, chức năng, cơ sở dữ liệu và kiểm thử của chương trình.

@@ -150,7 +150,7 @@ async function loadStations(page = 1, filters = state.filters) {
   renderPagination();
   notice('catalogue-message');
   try {
-    const query = new URLSearchParams({...filters, page, page_size: pageSize});
+    const query = new URLSearchParams({...filters, featured_only: filters.featured_only !== false, page, page_size: pageSize});
     const data = await api('/api/stations?' + query);
     if (token !== state.listingToken) return;
     state.page = data.page;
@@ -287,7 +287,7 @@ function renderReadings(values) {
     const reading = values?.[code];
     $(code + '-value').textContent = fmt(reading?.value);
     $(code + '-time').textContent = reading?.observed_at
-      ? metric.source + ' · ' + localTime(reading.observed_at)
+      ? (code === 'pm25' && reading.dataset?.includes('open-meteo') ? 'Open-Meteo fallback' : metric.source) + ' · ' + localTime(reading.observed_at)
       : values ? 'Chưa có số đo đã lưu' : 'Đang đọc số đo…';
   }
 }
@@ -365,12 +365,16 @@ async function loadData() {
   $('loading').hidden = false;
   try {
     const query = new URLSearchParams({...range, station_id: stationId, interval: state.interval});
-    const [data, latest, runs] = await Promise.all([
-      api('/api/series?' + query), api('/api/latest?station_id=' + stationId), api('/api/runs?station_id=' + stationId),
+    const [data, latest, runs, correlation] = await Promise.all([
+      api('/api/series?' + query),
+      api('/api/latest?station_id=' + stationId),
+      api('/api/runs?station_id=' + stationId),
+      api('/api/correlation?' + query),
     ]);
     if (token !== state.readToken) return;
     state.series = {data, range, stationId};
     renderSeries(data, latest, runs, range);
+    renderCorrelation(correlation, range);
     for (const button of document.querySelectorAll('[data-interval]')) {
       button.setAttribute('aria-pressed', button.dataset.interval === data.interval);
     }
@@ -487,60 +491,98 @@ function drawChart() {
   svg.addEventListener('pointerleave', () => cursor.setAttribute('visibility', 'hidden'));
 }
 
-async function refreshData() {
-  const station = state.station;
-  setDetailRange(readRange('start', 'end'));
-  state.refreshing = true;
-  updateActions();
-  notice('message', 'Đang cập nhật dữ liệu. Khoảng dài có thể mất vài phút.');
-  try {
-    const result = await api('/api/refresh', {...state.detailRange, station_id: station.id});
-    if (state.station.id !== station.id) return;
-    await loadData();
-    if (state.station.id !== station.id) return;
-    const labels = {success: 'Thành công', partial: 'Thành công một phần', error: 'Thất bại'};
-    const sources = result.sources.map(source =>
-      `${sourceNames[source.source]}: ${labels[source.status] || source.status}` +
-      (source.errors.length ? ' · ' + source.errors.join(' / ') : '')
-    );
-    notice('message', ['Kết quả cập nhật', ...sources].join('\n'), result.status === 'success' ? 'success' : 'error');
-    await reportErrors(() => loadStations(state.page), 'catalogue-message');
-  } finally {
-    state.refreshing = false;
-    updateActions();
+function correlationCard(name, item) {
+  const r = item.r == null ? '—' : item.r.toFixed(3);
+  const p = item.p_value == null ? '—' : (item.p_value < 0.001 ? '<0.001' : item.p_value.toFixed(4));
+  const card = node('article', '', 'correlation-card');
+  card.append(node('h3', name), node('strong', 'r = ' + r));
+  card.append(node('p', `Mức ${item.level} · ${item.direction} · p = ${p} · n = ${item.n}`));
+  return card;
+}
+
+function drawScatter(containerId, points, xCode, yCode, xName, yName, xUnit, yUnit) {
+  const container = $(containerId);
+  container.replaceChildren();
+  const data = points.filter(point => point[xCode] != null && point[yCode] != null);
+  if (!data.length) {
+    container.append(node('p', 'Chưa có dữ liệu ghép đôi hợp lệ.', 'placeholder'));
+    return;
+  }
+
+  const width = 460, height = 220, left = 58, right = 438, top = 20, bottom = 188;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `${xName} – ${yName}`);
+  container.append(svg);
+  const draw = (tag, attrs, text) => {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.entries(attrs).forEach(([key, value]) => element.setAttribute(key, value));
+    if (text != null) element.textContent = text;
+    svg.append(element);
+  };
+
+  let xMin = Math.min(...data.map(point => point[xCode])), xMax = Math.max(...data.map(point => point[xCode]));
+  let yMin = Math.min(...data.map(point => point[yCode])), yMax = Math.max(...data.map(point => point[yCode]));
+  const xPad = (xMax - xMin) * 0.08 || 1;
+  const yPad = (yMax - yMin) * 0.08 || 1;
+  xMin -= xPad; xMax += xPad; yMin -= yPad; yMax += yPad;
+  const sx = value => left + (value - xMin) / (xMax - xMin) * (right - left);
+  const sy = value => bottom - (value - yMin) / (yMax - yMin) * (bottom - top);
+
+  for (let i = 0; i <= 4; i++) {
+    const y = top + (bottom - top) * i / 4;
+    const x = left + (right - left) * i / 4;
+    draw('line', {x1: left, x2: right, y1: y, y2: y, stroke: 'var(--border)'});
+    draw('line', {x1: x, x2: x, y1: top, y2: bottom, stroke: 'var(--border)'});
+  }
+  draw('line', {x1: left, x2: right, y1: bottom, y2: bottom, stroke: 'var(--muted)'});
+  draw('line', {x1: left, x2: left, y1: top, y2: bottom, stroke: 'var(--muted)'});
+
+  for (let i = 0; i <= 4; i++) {
+    const xv = xMin + (xMax - xMin) * i / 4;
+    const yv = yMax - (yMax - yMin) * i / 4;
+    draw('text', {x: sx(xv), y: bottom + 18, fill: 'var(--muted)', 'font-size': 9, 'text-anchor': 'middle'}, xv.toFixed(1));
+    draw('text', {x: left - 7, y: sy(yv) + 3, fill: 'var(--muted)', 'font-size': 9, 'text-anchor': 'end'}, yv.toFixed(1));
+  }
+  draw('text', {x: (left + right) / 2, y: height - 2, fill: 'var(--text)', 'font-size': 10, 'text-anchor': 'middle'}, `${xName} (${xUnit})`);
+  draw('text', {x: 13, y: (top + bottom) / 2, fill: 'var(--text)', 'font-size': 10, 'text-anchor': 'middle', transform: `rotate(-90,13,${(top + bottom) / 2})`}, `${yName} (${yUnit})`);
+
+  for (const point of data) {
+    draw('circle', {cx: sx(point[xCode]), cy: sy(point[yCode]), r: 3,
+      fill: point.pm25_source === 'openaq' ? 'var(--pm25)' : 'var(--muted)', opacity: 0.72});
   }
 }
 
-function exportCsv() {
-  const series = state.series;
-  if (!series?.data.points.length || state.reading) return;
-  const {data, stationId, range} = series;
-  const periodLabel = {hour: 'Thời điểm (UTC)', day: 'Ngày địa phương', month: 'Tháng địa phương'};
-  const headings = [periodLabel[data.interval], 'Nhiệt độ (°C)', 'Độ ẩm (%)', 'PM2.5 (µg/m³)'];
-  const rows = data.points.map(point => [point.time, point.temp ?? '', point.rh ?? '', point.pm25 ?? '']);
-  const csv = [headings, ...rows].map(row => row.join(',')).join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], {type: 'text/csv;charset=utf-8;'}));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `tram-${stationId}-${data.interval}-${range.start_date}-${range.end_date}.csv`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+function renderCorrelation(data, range) {
+  $('correlation-range').textContent = `${range.start_date} – ${range.end_date} · n = ${data.n}`;
+  $('correlation-cards').replaceChildren(
+    correlationCard('Nhiệt độ – PM2.5', data.correlations.temp_pm25),
+    correlationCard('Độ ẩm – PM2.5', data.correlations.rh_pm25),
+    correlationCard('Nhiệt độ – Độ ẩm', data.correlations.temp_rh),
+  );
+  const warning = $('correlation-warning');
+  const limited = Object.values(data.correlations).some(item => item.insufficient_data);
+  warning.hidden = data.status === 'ok' && !limited;
+  warning.className = 'notice' + (data.status !== 'ok' ? ' error' : '');
+  warning.textContent = data.status !== 'ok'
+    ? data.message
+    : 'Một số cặp có ít hơn 30 giờ ghép đôi; kết quả nên dùng như tín hiệu sơ bộ.';
 
-async function loadSchedule() {
-  const schedule = await api('/api/schedule');
-  const clock = timestamp => new Date(timestamp).toLocaleString('vi-VN');
-  $('schedule-status').textContent = schedule.station_id === null
-    ? 'Tự động đang tắt. Lịch chỉ hoạt động khi backend chạy.'
-    : `Trạm ID ${schedule.station_id} · Lần tới ${clock(schedule.next_run)}` +
-      (schedule.last_run ? ` · Lần trước ${clock(schedule.last_run)} (${schedule.last_status})` : '') +
-      (schedule.last_error ? ` · ${schedule.last_error}` : '');
+  drawScatter('corr-temp-pm25', data.points, 'temp', 'pm25', 'Nhiệt độ', 'PM2.5', '°C', 'µg/m³');
+  drawScatter('corr-rh-pm25', data.points, 'rh', 'pm25', 'Độ ẩm', 'PM2.5', '%', 'µg/m³');
+  const sourceText = Object.entries(data.source_counts).map(([source, count]) =>
+    `${source === 'openaq' ? 'OpenAQ' : source.includes('fallback') ? 'Open-Meteo fallback' : source}: ${count} giờ`).join(' · ');
+  $('correlation-note').textContent = data.n
+    ? `PM2.5: ${sourceText || 'nguồn chưa xác định'}. Pearson đo quan hệ tuyến tính, không chứng minh nhân quả.`
+    : 'Chưa đủ dữ liệu để đánh giá tương quan.';
 }
 
 $('station-filters').addEventListener('submit', event => {
   event.preventDefault();
   reportErrors(() => loadStations(1, {
-    ...readRange('filter-start', 'filter-end'), q: $('search').value, timezone_name: $('zone').value,
+    ...readRange('filter-start', 'filter-end'), q: $('search').value,
+    timezone_name: $('zone').value, featured_only: $('featured-only').checked,
   }), 'catalogue-message');
 });
 $('prev').addEventListener('click', () => reportErrors(() => loadStations(state.page - 1), 'catalogue-message'));
@@ -602,6 +644,20 @@ $('schedule-stop').addEventListener('click', () => reportErrors(async () => {
   await api('/api/schedule', {station_id: null});
   await loadSchedule();
 }, 'message'));
+$('rebuild-featured').addEventListener('click', () => {
+  if (!window.confirm('Tạo backup và thu gọn database còn tối đa 50 trạm? Dữ liệu của trạm bị loại sẽ bị xóa.')) return;
+  reportErrors(async () => {
+    $('rebuild-featured').disabled = true;
+    notice('featured-status', 'Đang tạo backup và rebuild danh mục 50 trạm…');
+    try {
+      const result = await api('/api/catalog/rebuild-featured', {});
+      notice('featured-status', `Đã chọn ${result.selected}/${result.target} trạm. Backup: ${result.backup}`, 'success');
+      await loadStations(1);
+    } finally {
+      $('rebuild-featured').disabled = false;
+    }
+  }, 'featured-status');
+});
 let lastKnownRun = null;
 
 async function checkScheduleAndReload() {
@@ -642,7 +698,7 @@ reportErrors(async () => {
   const range = quickRange(7);
   $('filter-start').value = range.start_date;
   $('filter-end').value = range.end_date;
-  state.filters = {...range, q: '', timezone_name: ''};
+  state.filters = {...range, q: '', timezone_name: '', featured_only: true};
   const health = await api('/api/health');
   state.mode = health.mode;
   const demo = health.mode === 'demo';
@@ -654,3 +710,53 @@ reportErrors(async () => {
   await loadStations();
   route();
 }, 'global');
+
+async function refreshData() {
+  const station = state.station;
+  setDetailRange(readRange('start', 'end'));
+  state.refreshing = true;
+  updateActions();
+  notice('message', 'Đang cập nhật dữ liệu. Khoảng dài có thể mất vài phút.');
+  try {
+    const result = await api('/api/refresh', {...state.detailRange, station_id: station.id});
+    if (state.station.id !== station.id) return;
+    await loadData();
+    if (state.station.id !== station.id) return;
+    const labels = {success: 'Thành công', partial: 'Thành công một phần', error: 'Thất bại'};
+    const sources = result.sources.map(source =>
+      `${sourceNames[source.source]}: ${labels[source.status] || source.status}` +
+      (source.errors.length ? ' · ' + source.errors.join(' / ') : '')
+    );
+    notice('message', ['Kết quả cập nhật', ...sources].join('\n'), result.status === 'success' ? 'success' : 'error');
+    await reportErrors(() => loadStations(state.page), 'catalogue-message');
+  } finally {
+    state.refreshing = false;
+    updateActions();
+  }
+}
+
+function exportCsv() {
+  const series = state.series;
+  if (!series?.data.points.length || state.reading) return;
+  const {data, stationId, range} = series;
+  const periodLabel = {hour: 'Thời điểm (UTC)', day: 'Ngày địa phương', month: 'Tháng địa phương'};
+  const headings = [periodLabel[data.interval], 'Nhiệt độ (°C)', 'Độ ẩm (%)', 'PM2.5 (µg/m³)'];
+  const rows = data.points.map(point => [point.time, point.temp ?? '', point.rh ?? '', point.pm25 ?? '']);
+  const csv = [headings, ...rows].map(row => row.join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], {type: 'text/csv;charset=utf-8;'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `tram-${stationId}-${data.interval}-${range.start_date}-${range.end_date}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function loadSchedule() {
+  const schedule = await api('/api/schedule');
+  const clock = timestamp => new Date(timestamp).toLocaleString('vi-VN');
+  $('schedule-status').textContent = schedule.station_id === null
+    ? 'Tự động đang tắt. Lịch chỉ hoạt động khi backend chạy.'
+    : `Trạm ID ${schedule.station_id} · Lần tới ${clock(schedule.next_run)}` +
+      (schedule.last_run ? ` · Lần trước ${clock(schedule.last_run)} (${schedule.last_status})` : '') +
+      (schedule.last_error ? ` · ${schedule.last_error}` : '');
+}
