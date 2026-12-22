@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const pageSize = 20;
+const pageSizes = [5, 10, 20];
 const metrics = {
   temp: {name: 'Nhiệt độ', color: 'var(--temp)', unit: '°C', source: 'Open-Meteo'},
   rh: {name: 'Độ ẩm', color: 'var(--rh)', unit: '%', source: 'Open-Meteo'},
@@ -18,7 +18,7 @@ const sourceNames = {openaq: 'OpenAQ', openmeteo: 'Open-Meteo'};
 const number = new Intl.NumberFormat('vi-VN', {maximumFractionDigits: 2});
 const countries = new Intl.DisplayNames(['vi'], {type: 'region'});
 const state = {
-  filters: null, detailRange: null, page: 1, total: 0, stations: [], station: null,
+  filters: null, detailRange: null, page: 1, pageSize: 20, total: 0, stations: [], station: null,
   interval: 'hour', series: null, mode: null, listingToken: 0, readToken: 0,
   listing: false, reading: false, refreshing: false,
   pendingRange: null,
@@ -105,8 +105,8 @@ function readRange(start, end) {
 }
 
 function renderPagination() {
-  const first = state.total ? (state.page - 1) * pageSize + 1 : 0;
-  const last = Math.min(state.page * pageSize, state.total);
+  const first = state.total ? (state.page - 1) * state.pageSize + 1 : 0;
+  const last = Math.min(state.page * state.pageSize, state.total);
   $('count').textContent = first ? `Hiển thị ${first}–${last} trong ${state.total} trạm` : '0 trạm';
   $('page').textContent = state.page;
   $('prev').disabled = state.listing || state.page === 1;
@@ -150,7 +150,7 @@ async function loadStations(page = 1, filters = state.filters) {
   renderPagination();
   notice('catalogue-message');
   try {
-    const query = new URLSearchParams({...filters, featured_only: filters.featured_only !== false, page, page_size: pageSize});
+    const query = new URLSearchParams({...filters, featured_only: filters.featured_only !== false, page, page_size: state.pageSize});
     const data = await api('/api/stations?' + query);
     if (token !== state.listingToken) return;
     state.page = data.page;
@@ -190,7 +190,7 @@ function showView(detail, focus = false) {
   const showingDetail = detail && state.station;
   $('catalogue').hidden = Boolean(showingDetail);
   $('dashboard').hidden = !showingDetail;
-  $('current-view').textContent = showingDetail ? 'Dữ liệu đã lưu' : 'Địa điểm';
+  $('current-view').textContent = showingDetail ? 'Thông tin trạm' : 'Danh mục trạm';
   const active = showingDetail ? 'nav-data' : 'nav-catalogue';
   for (const id of ['nav-data', 'nav-catalogue']) {
     if (id === active) $(id).setAttribute('aria-current', 'page');
@@ -587,6 +587,12 @@ $('station-filters').addEventListener('submit', event => {
 });
 $('prev').addEventListener('click', () => reportErrors(() => loadStations(state.page - 1), 'catalogue-message'));
 $('next').addEventListener('click', () => reportErrors(() => loadStations(state.page + 1), 'catalogue-message'));
+$('page-size').addEventListener('change', () => {
+  const selectedSize = Number($('page-size').value);
+  if (!pageSizes.includes(selectedSize)) return;
+  state.pageSize = selectedSize;
+  reportErrors(() => loadStations(1), 'catalogue-message');
+});
 $('catalog-form').addEventListener('submit', event => {
   event.preventDefault();
   reportErrors(async () => {
@@ -678,6 +684,19 @@ async function checkScheduleAndReload() {
 
 setInterval(checkScheduleAndReload, 30000);
 const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+const sidebarToggle = $('sidebar-toggle');
+function setSidebarCollapsed(collapsed) {
+  document.body.classList.toggle('sidebar-collapsed', collapsed);
+  $('sidebar').classList.toggle('is-collapsed', collapsed);
+  sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+  sidebarToggle.setAttribute('aria-label', collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên');
+  sidebarToggle.title = collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên';
+  try { localStorage.setItem('weather-air-sidebar-collapsed', String(collapsed)); } catch {}
+}
+try { setSidebarCollapsed(localStorage.getItem('weather-air-sidebar-collapsed') === 'true'); } catch {}
+sidebarToggle.addEventListener('click', () => {
+  setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+});
 let chosenTheme;
 try { chosenTheme = localStorage.getItem('weather-air-theme'); } catch {}
 function applyTheme() {
