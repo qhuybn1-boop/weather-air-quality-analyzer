@@ -39,7 +39,15 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Weather & Air", version="0.1.0", lifespan=lifespan)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=[
+        "127.0.0.1",
+        "localhost",
+        "testserver",
+        "weather-air-quality-analyzer-1.onrender.com",
+    ],
+)
 
 
 @app.middleware("http")
